@@ -11,6 +11,8 @@ Personal project; built for an iPhone 17 and a regular Flow 2.
 - Gimbal over Bluetooth: shutter = record, dial = zoom, trigger = tracking on/off,
   double trigger = recenter, C button = front/back camera
 - Face tracking: the app finds your face and steers the gimbal; tap the picture to choose where your face should sit
+- Full-sensor recording (Settings > Recording): one tall take with on-screen guides for the 16:9 and 9:16 cuts
+- Format list (Settings): every video format the current lens reports on this phone
 - Second screen (AirPlay or cable): clean camera feed, script, or both, with rotate and mirror
 
 ## Not verified yet
@@ -21,6 +23,7 @@ Nothing here has been run on real hardware. Still to test on the actual phone an
 - Tracking direction and speed (reverse/speed settings are in Settings > Gimbal)
 - Sustained 4K recording straight to the external SSD
 - Whether the SYNCO monitor shows up as a second screen rather than a mirror
+- Which full-sensor formats the iPhone 17 offers to third-party apps, and whether they record cleanly
 - Voice following while recording, and with the DJI mic as the input
 
 ## Build

@@ -24,6 +24,12 @@ final class CameraManager: NSObject, ObservableObject {
     @Published var micName = ""
     @Published var destinationLabel = "iPhone"
     @Published var freeSpaceLabel = ""
+    /// Full-sensor ("open gate") recording: the tallest frame the camera offers,
+    /// so both a 16:9 and a 9:16 cut can be taken from one file.
+    @Published var openGate = UserDefaults.standard.bool(forKey: "openGate")
+    /// Width divided by height of the recorded frame, in landscape terms.
+    @Published var videoAspect: CGFloat = 16.0 / 9.0
+    @Published var formatList: [String] = []
     /// Largest detected face in preview coordinates, each axis 0...1.
     @Published var faceRect: CGRect?
     private(set) var faceSeenAt = Date.distantPast
@@ -43,6 +49,7 @@ final class CameraManager: NSObject, ObservableObject {
     private var elapsedTimer: Timer?
     private var scopedFolder: URL?
     private var configured = false
+    private var wantsOpenGate = UserDefaults.standard.bool(forKey: "openGate")
     private let bookmarkKey = "externalFolderBookmark"
 
     override init() {
@@ -123,13 +130,7 @@ final class CameraManager: NSObject, ObservableObject {
         }
         let previous = videoInput
         if let previous { session.removeInput(previous) }
-        if device.supportsSessionPreset(.hd4K3840x2160) {
-            session.sessionPreset = .hd4K3840x2160
-        } else if device.supportsSessionPreset(.hd1920x1080) {
-            session.sessionPreset = .hd1920x1080
-        } else {
-            session.sessionPreset = .high
-        }
+        applyPreset(for: device)
         guard session.canAddInput(input) else {
             if let previous, session.canAddInput(previous) { session.addInput(previous) }
             post("Could not switch to the \(lens.rawValue) camera.")
@@ -140,15 +141,73 @@ final class CameraManager: NSObject, ObservableObject {
         return true
     }
 
+    private func applyPreset(for device: AVCaptureDevice) {
+        if device.supportsSessionPreset(.hd4K3840x2160) {
+            session.sessionPreset = .hd4K3840x2160
+        } else if device.supportsSessionPreset(.hd1920x1080) {
+            session.sessionPreset = .hd1920x1080
+        } else {
+            session.sessionPreset = .high
+        }
+    }
+
+    private func dimensions(_ format: AVCaptureDevice.Format) -> CMVideoDimensions {
+        CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+    }
+
+    private func supports30(_ format: AVCaptureDevice.Format) -> Bool {
+        format.videoSupportedFrameRateRanges.contains { $0.minFrameRate <= 30 && $0.maxFrameRate >= 30 }
+    }
+
+    private func isEightBit(_ format: AVCaptureDevice.Format) -> Bool {
+        let type = CMFormatDescriptionGetMediaSubType(format.formatDescription)
+        return type == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+            || type == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+    }
+
+    /// The tallest 30 fps format this camera offers: 4:3 on the rear cameras,
+    /// possibly square on the front. Returns nil if nothing is taller than 16:9.
+    private func openGateFormat(for device: AVCaptureDevice) -> AVCaptureDevice.Format? {
+        func squareness(_ format: AVCaptureDevice.Format) -> Double {
+            let size = dimensions(format)
+            return size.width > 0 ? Double(size.height) / Double(size.width) : 0
+        }
+        func score(_ format: AVCaptureDevice.Format) -> Double {
+            let width = Double(dimensions(format).width)
+            // Prefer roughly 4K-wide frames; bigger ones are photo formats that
+            // are heavy to encode for long takes. Prefer plain 8-bit SDR.
+            let sizeScore = width <= 4100 ? width : width * 0.001
+            return sizeScore + (isEightBit(format) ? 0.5 : 0)
+        }
+        let candidates = device.formats.filter { supports30($0) }
+        guard let tallest = candidates.map(squareness).max(), tallest > 0.6 else { return nil }
+        let pool = candidates.filter { squareness($0) > tallest - 0.01 }
+        return pool.max { score($0) < score($1) }
+    }
+
     private func applyDeviceAndOutputSettings() {
         guard let device = videoInput?.device else { return }
+        var gateActive = false
+        if wantsOpenGate {
+            if let format = openGateFormat(for: device) {
+                session.beginConfiguration()
+                do {
+                    try device.lockForConfiguration()
+                    device.activeFormat = format
+                    device.unlockForConfiguration()
+                    gateActive = true
+                } catch {
+                    post("Could not switch to full-sensor recording: \(error.localizedDescription)")
+                }
+                session.commitConfiguration()
+            } else {
+                post("This camera offers no frame taller than 16:9, so it is recording 16:9.")
+            }
+        }
         do {
             try device.lockForConfiguration()
             let thirty = CMTime(value: 1, timescale: 30)
-            let supports30 = device.activeFormat.videoSupportedFrameRateRanges.contains {
-                $0.minFrameRate <= 30 && $0.maxFrameRate >= 30
-            }
-            if supports30 {
+            if supports30(device.activeFormat) {
                 device.activeVideoMinFrameDuration = thirty
                 device.activeVideoMaxFrameDuration = thirty
             }
@@ -167,10 +226,12 @@ final class CameraManager: NSObject, ObservableObject {
             }
         }
         let size = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
-        let label = "\(size.width)×\(size.height) · 30 fps · \(codec)"
+        let label = "\(size.width)×\(size.height) · 30 fps · \(codec)" + (gateActive ? " · full sensor" : "")
+        let aspect = size.height > 0 ? CGFloat(size.width) / CGFloat(size.height) : 16.0 / 9.0
         let currentZoom = device.videoZoomFactor
         DispatchQueue.main.async {
             self.formatLabel = label
+            self.videoAspect = aspect
             self.zoom = currentZoom
             self.exposureBias = 0
             self.isLocked = false
@@ -196,6 +257,49 @@ final class CameraManager: NSObject, ObservableObject {
               let connection = previewLayer?.connection else { return }
         let angle = coordinator.videoRotationAngleForHorizonLevelPreview
         if connection.isVideoRotationAngleSupported(angle) { connection.videoRotationAngle = angle }
+    }
+
+    // MARK: Full-sensor mode and format list
+
+    func setOpenGate(_ on: Bool) {
+        guard !isRecording else { return }
+        UserDefaults.standard.set(on, forKey: "openGate")
+        openGate = on
+        queue.async {
+            self.wantsOpenGate = on
+            guard let device = self.videoInput?.device else { return }
+            if !on {
+                self.session.beginConfiguration()
+                self.applyPreset(for: device)
+                self.session.commitConfiguration()
+            }
+            self.applyDeviceAndOutputSettings()
+        }
+    }
+
+    /// Lists every video format the current camera reports, for checking what
+    /// this phone really offers.
+    func loadFormatList() {
+        queue.async {
+            guard let device = self.videoInput?.device else { return }
+            var seen = Set<String>()
+            var lines: [String] = []
+            for format in device.formats {
+                let size = self.dimensions(format)
+                let maxRate = format.videoSupportedFrameRateRanges.map { $0.maxFrameRate }.max() ?? 0
+                let ratio = size.height > 0 ? Double(size.width) / Double(size.height) : 0
+                let shape: String
+                if abs(ratio - 16.0 / 9.0) < 0.02 { shape = "16:9" }
+                else if abs(ratio - 4.0 / 3.0) < 0.02 { shape = "4:3" }
+                else if abs(ratio - 1.0) < 0.02 { shape = "1:1" }
+                else { shape = String(format: "%.2f:1", ratio) }
+                let depth = self.isEightBit(format) ? "8-bit" : "10-bit/other"
+                let hdr = format.isVideoHDRSupported ? " HDR" : ""
+                let line = "\(size.width)×\(size.height)  \(shape)  up to \(Int(maxRate)) fps  \(depth)\(hdr)"
+                if seen.insert(line).inserted { lines.append(line) }
+            }
+            DispatchQueue.main.async { self.formatList = lines }
+        }
     }
 
     // MARK: Lens, zoom, exposure

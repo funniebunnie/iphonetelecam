@@ -12,17 +12,22 @@ final class PreviewUIView: UIView {
 struct CameraPreview: UIViewRepresentable {
     let camera: CameraManager
     var isMain = true
+    /// Fill the view (cropping the edges) or show the whole recorded frame.
+    var fill = true
 
     func makeUIView(context: Context) -> PreviewUIView {
         let view = PreviewUIView()
         view.backgroundColor = .black
         view.previewLayer.session = camera.session
-        view.previewLayer.videoGravity = isMain ? .resizeAspectFill : .resizeAspect
+        view.previewLayer.videoGravity = (isMain && fill) ? .resizeAspectFill : .resizeAspect
         if isMain { camera.attach(previewLayer: view.previewLayer) }
         return view
     }
 
-    func updateUIView(_ uiView: PreviewUIView, context: Context) {}
+    func updateUIView(_ uiView: PreviewUIView, context: Context) {
+        let gravity: AVLayerVideoGravity = (isMain && fill) ? .resizeAspectFill : .resizeAspect
+        if uiView.previewLayer.videoGravity != gravity { uiView.previewLayer.videoGravity = gravity }
+    }
 }
 
 /// System AirPlay button, so a wireless monitor can be connected without

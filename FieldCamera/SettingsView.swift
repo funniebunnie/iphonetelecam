@@ -17,6 +17,8 @@ struct SettingsView: View {
     @AppStorage("externalTurns") private var externalTurns = 0
     @AppStorage("externalMirror") private var externalMirror = false
 
+    @AppStorage("framingGuides") private var framingGuides = true
+
     @State private var pickingFolder = false
 
     var body: some View {
@@ -29,6 +31,10 @@ struct SettingsView: View {
                         Button("Use iPhone storage instead") { camera.useInternalStorage() }
                     }
                     LabeledContent("Format", value: camera.formatLabel)
+                    Toggle("Record full sensor (for 16:9 and 9:16 from one take)",
+                           isOn: Binding(get: { camera.openGate }, set: { camera.setOpenGate($0) }))
+                        .disabled(camera.isRecording)
+                    Toggle("Show 16:9 and 9:16 guides", isOn: $framingGuides)
                     LabeledContent("Microphone", value: camera.micName)
                     VStack(alignment: .leading) {
                         Text(String(format: "Exposure %+.1f", camera.exposureBias))
@@ -73,6 +79,18 @@ struct SettingsView: View {
                     VStack(alignment: .leading) {
                         Text("Tracking speed \(Int(trackGain))")
                         Slider(value: $trackGain, in: 40...300)
+                    }
+                }
+
+                Section("Camera formats this phone offers") {
+                    Button("List formats for the current lens") { camera.loadFormatList() }
+                    ForEach(camera.formatList, id: \.self) { line in
+                        Text(line).font(.caption.monospaced())
+                    }
+                    if !camera.formatList.isEmpty {
+                        Button("Copy list") {
+                            UIPasteboard.general.string = camera.formatList.joined(separator: "\n")
+                        }
                     }
                 }
 

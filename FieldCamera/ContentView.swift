@@ -8,6 +8,7 @@ struct ContentView: View {
 
     @AppStorage("prompterShown") private var prompterShown = true
     @AppStorage("prompterPlacement") private var placement = "top"
+    @AppStorage("framingGuides") private var framingGuides = true
 
     @State private var showScript = false
     @State private var showSettings = false
@@ -15,12 +16,13 @@ struct ContentView: View {
     var body: some View {
         ZStack {
             GeometryReader { geo in
-                CameraPreview(camera: camera)
+                CameraPreview(camera: camera, fill: !camera.openGate)
                     .onTapGesture { point in
                         guard model.trackingOn, geo.size.width > 0, geo.size.height > 0 else { return }
                         model.target = CGPoint(x: point.x / geo.size.width, y: point.y / geo.size.height)
                     }
                     .overlay { trackingOverlay(size: geo.size) }
+                    .overlay { guideOverlay(size: geo.size) }
             }
             .ignoresSafeArea()
 
@@ -69,6 +71,51 @@ struct ContentView: View {
             }
             .allowsHitTesting(false)
         }
+    }
+
+    /// In full-sensor mode, outlines the 16:9 and 9:16 cuts inside the recorded frame.
+    @ViewBuilder
+    private func guideOverlay(size: CGSize) -> some View {
+        if camera.openGate, framingGuides, size.width > 0, size.height > 0 {
+            let frame = videoRect(in: size)
+            ZStack {
+                guide(aspect: 16.0 / 9.0, in: frame, color: .cyan, label: "16:9")
+                guide(aspect: 9.0 / 16.0, in: frame, color: .pink, label: "9:16")
+            }
+            .allowsHitTesting(false)
+        }
+    }
+
+    /// Where the whole recorded frame sits on screen when it is shown uncropped.
+    private func videoRect(in size: CGSize) -> CGRect {
+        let landscapeView = size.width > size.height
+        let aspect = landscapeView ? camera.videoAspect : 1 / camera.videoAspect
+        var width = size.width
+        var height = width / aspect
+        if height > size.height {
+            height = size.height
+            width = height * aspect
+        }
+        return CGRect(x: (size.width - width) / 2, y: (size.height - height) / 2, width: width, height: height)
+    }
+
+    private func guide(aspect: CGFloat, in frame: CGRect, color: Color, label: String) -> some View {
+        var width = frame.width
+        var height = width / aspect
+        if height > frame.height {
+            height = frame.height
+            width = height * aspect
+        }
+        return Rectangle()
+            .stroke(color.opacity(0.9), lineWidth: 1.5)
+            .frame(width: width, height: height)
+            .overlay(alignment: .topLeading) {
+                Text(label)
+                    .font(.caption2.bold())
+                    .foregroundStyle(color)
+                    .padding(4)
+            }
+            .position(x: frame.midX, y: frame.midY)
     }
 
     private var prompterPanel: some View {
