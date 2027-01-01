@@ -26,6 +26,7 @@ targets:
         NSCameraUsageDescription: Field Camera records video with the iPhone cameras.
         NSMicrophoneUsageDescription: Field Camera records audio and listens to your voice to move the teleprompter.
         NSSpeechRecognitionUsageDescription: Field Camera follows your voice to scroll the script. Recognition runs on the phone.
+        NSPhotoLibraryAddUsageDescription: Field Camera saves the photos and videos you take to your library.
         NSBluetoothAlwaysUsageDescription: Field Camera connects to your gimbal over Bluetooth.
     settings:
       base:

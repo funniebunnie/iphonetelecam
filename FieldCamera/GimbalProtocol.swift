@@ -25,14 +25,15 @@ enum GimbalCmd {
     static let eventEnable: UInt8 = 177
 
     // Notifications from the gimbal's physical controls.
-    static let mainButton: UInt8 = 160
+    // Names below follow what each control sent on a real Flow 2 (non-Pro).
+    static let switchButton: UInt8 = 160
     static let shutter: UInt8 = 161
     static let trigger: UInt8 = 162
-    static let midButton: UInt8 = 163
+    static let unknown163: UInt8 = 163
     static let joystick: UInt8 = 164
     static let touchRing: UInt8 = 165
     static let dial: UInt8 = 166
-    static let pb: UInt8 = 167
+    static let mButton: UInt8 = 167
 }
 
 enum GimbalEvent {

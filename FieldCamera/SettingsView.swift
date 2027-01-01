@@ -18,6 +18,7 @@ struct SettingsView: View {
     @AppStorage("externalMirror") private var externalMirror = false
 
     @AppStorage("framingGuides") private var framingGuides = true
+    @AppStorage("saveToPhotos") private var saveToPhotos = true
 
     @State private var pickingFolder = false
 
@@ -30,6 +31,8 @@ struct SettingsView: View {
                     if camera.usesExternalFolder {
                         Button("Use iPhone storage instead") { camera.useInternalStorage() }
                     }
+                    Toggle("Save videos to Photos", isOn: $saveToPhotos)
+                        .disabled(camera.usesExternalFolder)
                     LabeledContent("Format", value: camera.formatLabel)
                     Toggle("Record full sensor (for 16:9 and 9:16 from one take)",
                            isOn: Binding(get: { camera.openGate }, set: { camera.setOpenGate($0) }))
@@ -71,6 +74,10 @@ struct SettingsView: View {
                 Section("Gimbal") {
                     LabeledContent("Status", value: gimbal.status)
                     if let name = gimbal.name { LabeledContent("Device", value: name) }
+                    if gimbal.isReady {
+                        LabeledContent("Mode", value: gimbal.modeName)
+                        LabeledContent("Reports", value: gimbal.flags.isEmpty ? "nothing unusual" : gimbal.flags.joined(separator: ", "))
+                    }
                     Button("Vibrate (connection test)") { gimbal.vibrate() }.disabled(!gimbal.isReady)
                     Button("Recenter") { gimbal.recenter() }.disabled(!gimbal.isReady)
                     Button("Forget gimbal and scan again") { gimbal.forgetAndRescan() }

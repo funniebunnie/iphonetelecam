@@ -1,5 +1,10 @@
 import AVFoundation
+import Photos
 import UIKit
+
+enum CaptureMode: String {
+    case photo, video
+}
 
 enum Lens: String, CaseIterable, Identifiable {
     case ultraWide = "0.5×"
@@ -14,6 +19,9 @@ final class CameraManager: NSObject, ObservableObject {
     let session = AVCaptureSession()
 
     @Published var isRecording = false
+    @Published var mode: CaptureMode = .video
+    /// Flips each time a photo is taken, so the screen can flash.
+    @Published var photoFlash = false
     @Published var elapsed: TimeInterval = 0
     @Published var lens: Lens = .wide
     @Published var zoom: CGFloat = 1
@@ -40,6 +48,8 @@ final class CameraManager: NSObject, ObservableObject {
     private let queue = DispatchQueue(label: "fieldcamera.session")
     private let audioQueue = DispatchQueue(label: "fieldcamera.audio")
     private let movieOutput = AVCaptureMovieFileOutput()
+    private let photoOutput = AVCapturePhotoOutput()
+    private var wantsPhoto = false
     private let metadataOutput = AVCaptureMetadataOutput()
     private let audioOutput = AVCaptureAudioDataOutput()
     private var videoInput: AVCaptureDeviceInput?
@@ -92,6 +102,10 @@ final class CameraManager: NSObject, ObservableObject {
             session.addInput(micInput)
         }
         if session.canAddOutput(movieOutput) { session.addOutput(movieOutput) }
+        if session.canAddOutput(photoOutput) {
+            session.addOutput(photoOutput)
+            photoOutput.maxPhotoQualityPrioritization = .quality
+        }
         if session.canAddOutput(metadataOutput) {
             session.addOutput(metadataOutput)
             metadataOutput.setMetadataObjectsDelegate(self, queue: .main)
@@ -142,7 +156,10 @@ final class CameraManager: NSObject, ObservableObject {
     }
 
     private func applyPreset(for device: AVCaptureDevice) {
-        if device.supportsSessionPreset(.hd4K3840x2160) {
+        if wantsPhoto, device.supportsSessionPreset(.photo) {
+            // Full-resolution stills; video is not recorded in this mode.
+            session.sessionPreset = .photo
+        } else if device.supportsSessionPreset(.hd4K3840x2160) {
             session.sessionPreset = .hd4K3840x2160
         } else if device.supportsSessionPreset(.hd1920x1080) {
             session.sessionPreset = .hd1920x1080
@@ -188,7 +205,7 @@ final class CameraManager: NSObject, ObservableObject {
     private func applyDeviceAndOutputSettings() {
         guard let device = videoInput?.device else { return }
         var gateActive = false
-        if wantsOpenGate {
+        if wantsOpenGate && !wantsPhoto {
             if let format = openGateFormat(for: device) {
                 session.beginConfiguration()
                 do {
@@ -226,7 +243,9 @@ final class CameraManager: NSObject, ObservableObject {
             }
         }
         let size = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
-        let label = "\(size.width)×\(size.height) · 30 fps · \(codec)" + (gateActive ? " · full sensor" : "")
+        let label = wantsPhoto
+            ? "Photo · \(size.width)×\(size.height)"
+            : "\(size.width)×\(size.height) · 30 fps · \(codec)" + (gateActive ? " · full sensor" : "")
         let aspect = size.height > 0 ? CGFloat(size.width) / CGFloat(size.height) : 16.0 / 9.0
         let currentZoom = device.videoZoomFactor
         DispatchQueue.main.async {
@@ -257,6 +276,61 @@ final class CameraManager: NSObject, ObservableObject {
               let connection = previewLayer?.connection else { return }
         let angle = coordinator.videoRotationAngleForHorizonLevelPreview
         if connection.isVideoRotationAngleSupported(angle) { connection.videoRotationAngle = angle }
+    }
+
+    // MARK: Photo and video modes
+
+    func setMode(_ newMode: CaptureMode) {
+        guard !isRecording, newMode != mode else { return }
+        mode = newMode
+        queue.async {
+            self.wantsPhoto = newMode == .photo
+            guard let device = self.videoInput?.device else { return }
+            self.session.beginConfiguration()
+            self.applyPreset(for: device)
+            self.session.commitConfiguration()
+            self.applyDeviceAndOutputSettings()
+        }
+    }
+
+    /// The main button: takes a photo in photo mode, starts or stops recording in video mode.
+    func shutterPressed() {
+        if mode == .photo { capturePhoto() } else { toggleRecording() }
+    }
+
+    func capturePhoto() {
+        queue.async {
+            guard self.session.isRunning else { return }
+            if let connection = self.photoOutput.connection(with: .video),
+               let angle = self.rotationCoordinator?.videoRotationAngleForHorizonLevelCapture,
+               connection.isVideoRotationAngleSupported(angle) {
+                connection.videoRotationAngle = angle
+            }
+            let settings = AVCapturePhotoSettings()
+            settings.photoQualityPrioritization = .quality
+            self.photoOutput.capturePhoto(with: settings, delegate: self)
+            DispatchQueue.main.async { self.photoFlash.toggle() }
+        }
+    }
+
+    // MARK: Photos library
+
+    /// On by default. Clips recorded to an external drive are never copied to Photos.
+    var savesToPhotos: Bool {
+        (UserDefaults.standard.object(forKey: "saveToPhotos") as? Bool) ?? true
+    }
+
+    private func addToPhotos(_ change: @escaping (PHAssetCreationRequest) -> Void,
+                             done: @escaping (Bool) -> Void) {
+        PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+            guard status == .authorized || status == .limited else {
+                done(false)
+                return
+            }
+            PHPhotoLibrary.shared().performChanges({
+                change(PHAssetCreationRequest.forAsset())
+            }, completionHandler: { success, _ in done(success) })
+        }
     }
 
     // MARK: Full-sensor mode and format list
@@ -536,6 +610,50 @@ extension CameraManager: AVCaptureFileOutputRecordingDelegate {
             self.message = problem ?? "Saved \(outputFileURL.lastPathComponent) to \(self.destinationLabel)"
             self.refreshDestinationLabel()
         }
+        // Clips kept on the phone go to the Photos library (moved, not copied,
+        // so they don't take the space twice).
+        let failed = problem?.hasPrefix("Recording failed") ?? false
+        if !failed, savesToPhotos, !usesExternalFolder {
+            addToPhotos({ request in
+                let options = PHAssetResourceCreationOptions()
+                options.shouldMoveFile = true
+                request.addResource(with: .video, fileURL: outputFileURL, options: options)
+            }, done: { saved in
+                if saved {
+                    self.post("Saved to Photos")
+                } else {
+                    self.post("Couldn't add to Photos, so the clip is in Files > Field Camera > Recordings.")
+                }
+            })
+        }
+    }
+}
+
+extension CameraManager: AVCapturePhotoCaptureDelegate {
+    func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto,
+                     error: Error?) {
+        guard error == nil, let data = photo.fileDataRepresentation() else {
+            post("The photo could not be taken: \(error?.localizedDescription ?? "no image data")")
+            return
+        }
+        addToPhotos({ request in
+            request.addResource(with: .photo, data: data, options: nil)
+        }, done: { saved in
+            if saved {
+                self.post("Photo saved to Photos")
+                return
+            }
+            // No Photos permission: keep the picture in the app's folder instead.
+            let formatter = DateFormatter()
+            formatter.dateFormat = "yyyyMMdd_HHmmss"
+            let url = self.internalFolder().appendingPathComponent("FC_\(formatter.string(from: Date())).heic")
+            do {
+                try data.write(to: url)
+                self.post("Photo saved to Files > Field Camera > Recordings (Photos access is off).")
+            } catch {
+                self.post("The photo could not be saved: \(error.localizedDescription)")
+            }
+        })
     }
 }
 

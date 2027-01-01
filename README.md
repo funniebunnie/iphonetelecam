@@ -8,8 +8,9 @@ Personal project; built for an iPhone 17 and a regular Flow 2.
 - 4K 30 fps HEVC recording, 0.5× / 1× / front lenses, zoom, exposure, focus/exposure lock
 - Records to the phone (Files > Field Camera > Recordings) or to a folder you pick on an external drive
 - Teleprompter over the camera that follows your voice (on-device speech recognition)
-- Gimbal over Bluetooth: shutter = record, dial = zoom, trigger = tracking on/off,
-  double trigger = recenter (button mapping still being confirmed on the Flow 2)
+- Photo and video modes; photos and phone-stored videos go to the Photos library
+- Gimbal over Bluetooth (mapping confirmed on a regular Flow 2): shutter = take photo / record, wheel = zoom,
+  trigger = tracking on/off, double trigger = recenter, switch = photo/video, double switch = front/back
 - Face tracking: the app finds your face and steers the gimbal; tap the picture to choose where your face should sit
 - Full-sensor recording (Settings > Recording): one tall take with on-screen guides for the 16:9 and 9:16 cuts
 - Format list (Settings): every video format the current lens reports on this phone

@@ -12,61 +12,72 @@ struct ContentView: View {
 
     @State private var showScript = false
     @State private var showSettings = false
+    @State private var pinchStart: CGFloat?
+    @State private var flashOpacity = 0.0
+
+    private let accent = Color.yellow
 
     var body: some View {
-        ZStack {
-            GeometryReader { geo in
-                CameraPreview(camera: camera, fill: !camera.openGate)
-                    .onTapGesture { point in
-                        guard model.trackingOn, geo.size.width > 0, geo.size.height > 0 else { return }
-                        model.target = CGPoint(x: point.x / geo.size.width, y: point.y / geo.size.height)
-                    }
-                    .overlay { trackingOverlay(size: geo.size) }
-                    .overlay { guideOverlay(size: geo.size) }
+        GeometryReader { screen in
+            let landscape = screen.size.width > screen.size.height
+            ZStack {
+                preview
+                if prompterShown { prompterPanel }
+                if landscape { landscapeControls } else { portraitControls }
+                Color.white
+                    .opacity(flashOpacity)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
             }
-            .ignoresSafeArea()
-
-            if prompterShown { prompterPanel }
-
-            VStack(spacing: 8) {
-                topBar
-                Spacer()
-                if let message = camera.message ?? speech.problem {
-                    Text(message)
-                        .font(.footnote)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(.black.opacity(0.7), in: Capsule())
-                        .onTapGesture {
-                            camera.message = nil
-                            speech.problem = nil
-                        }
-                }
-                bottomBar
-            }
-            .padding(10)
         }
+        .background(Color.black.ignoresSafeArea())
         .foregroundStyle(.white)
         .onAppear { camera.start() }
+        .onChange(of: camera.photoFlash) { _, _ in
+            flashOpacity = 0.7
+            withAnimation(.easeOut(duration: 0.3)) { flashOpacity = 0 }
+        }
         .sheet(isPresented: $showScript) { ScriptEditor() }
         .sheet(isPresented: $showSettings) { SettingsView() }
     }
 
-    // MARK: Overlays
+    // MARK: Preview
+
+    private var preview: some View {
+        GeometryReader { geo in
+            // Photos and full-sensor video show the whole frame; normal video fills the screen.
+            CameraPreview(camera: camera, fill: !(camera.openGate || camera.mode == .photo))
+                .onTapGesture { point in
+                    guard model.trackingOn, geo.size.width > 0, geo.size.height > 0 else { return }
+                    model.target = CGPoint(x: point.x / geo.size.width, y: point.y / geo.size.height)
+                }
+                .gesture(
+                    MagnificationGesture()
+                        .onChanged { scale in
+                            if pinchStart == nil { pinchStart = camera.zoom }
+                            camera.setZoom((pinchStart ?? 1) * scale)
+                        }
+                        .onEnded { _ in pinchStart = nil }
+                )
+                .overlay { trackingOverlay(size: geo.size) }
+                .overlay { guideOverlay(size: geo.size) }
+        }
+        .ignoresSafeArea()
+    }
 
     @ViewBuilder
     private func trackingOverlay(size: CGSize) -> some View {
         if model.trackingOn {
             ZStack {
                 if let face = camera.faceRect {
-                    Rectangle()
-                        .stroke(.yellow, lineWidth: 2)
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(accent, lineWidth: 1.5)
                         .frame(width: face.width * size.width, height: face.height * size.height)
                         .position(x: face.midX * size.width, y: face.midY * size.height)
                 }
                 Image(systemName: "plus")
-                    .font(.title2)
-                    .foregroundStyle(.green)
+                    .font(.system(size: 20, weight: .light))
+                    .foregroundStyle(Color.green)
                     .position(x: model.target.x * size.width, y: model.target.y * size.height)
             }
             .allowsHitTesting(false)
@@ -76,7 +87,7 @@ struct ContentView: View {
     /// In full-sensor mode, outlines the 16:9 and 9:16 cuts inside the recorded frame.
     @ViewBuilder
     private func guideOverlay(size: CGSize) -> some View {
-        if camera.openGate, framingGuides, size.width > 0, size.height > 0 {
+        if camera.openGate, camera.mode == .video, framingGuides, size.width > 0, size.height > 0 {
             let frame = videoRect(in: size)
             ZStack {
                 guide(aspect: 16.0 / 9.0, in: frame, color: .cyan, label: "16:9")
@@ -107,11 +118,11 @@ struct ContentView: View {
             width = height * aspect
         }
         return Rectangle()
-            .stroke(color.opacity(0.9), lineWidth: 1.5)
+            .stroke(color.opacity(0.9), lineWidth: 1)
             .frame(width: width, height: height)
             .overlay(alignment: .topLeading) {
                 Text(label)
-                    .font(.caption2.bold())
+                    .font(.system(size: 10, weight: .bold))
                     .foregroundStyle(color)
                     .padding(4)
             }
@@ -127,25 +138,97 @@ struct ContentView: View {
                 Color.clear
                 TeleprompterView()
                     .frame(width: width, height: height)
-                    .background(.black.opacity(0.45))
+                    .background(Color.black.opacity(0.45))
             }
         }
     }
 
-    // MARK: Bars
+    // MARK: Layouts
 
-    private var topBar: some View {
-        HStack(spacing: 6) {
-            chip(gimbalText, systemImage: "dot.radiowaves.left.and.right", active: gimbal.isReady)
-            chip(camera.micName, systemImage: "mic", active: true)
-            chip("\(camera.destinationLabel) \(camera.freeSpaceLabel)", systemImage: "externaldrive",
-                 active: camera.freeSpaceLabel != "not connected")
+    private var portraitControls: some View {
+        VStack(spacing: 6) {
+            statusBar
+            badge
             Spacer(minLength: 0)
-            RoutePicker().frame(width: 34, height: 34)
-            Button { showScript = true } label: { Image(systemName: "text.alignleft").frame(width: 34, height: 34) }
-            Button { showSettings = true } label: { Image(systemName: "gearshape").frame(width: 34, height: 34) }
+            toast
+            VStack(spacing: 14) {
+                tools(vertical: false)
+                zoomPills(vertical: false)
+                modeSwitch(vertical: false)
+                HStack {
+                    destinationChip.frame(maxWidth: .infinity, alignment: .leading)
+                    shutter
+                    flipButton.frame(maxWidth: .infinity, alignment: .trailing)
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 16)
+            .padding(.bottom, 6)
+            .frame(maxWidth: .infinity)
+            .background(
+                LinearGradient(colors: [Color.black.opacity(0), Color.black.opacity(0.8)],
+                               startPoint: .top, endPoint: .bottom)
+                    .ignoresSafeArea()
+            )
         }
-        .font(.caption)
+        .padding(.top, 4)
+    }
+
+    private var landscapeControls: some View {
+        ZStack {
+            VStack(spacing: 4) {
+                statusBar
+                badge
+                Spacer(minLength: 0)
+                toast
+            }
+            HStack {
+                tools(vertical: true)
+                Spacer(minLength: 0)
+                VStack(spacing: 10) {
+                    zoomPills(vertical: true)
+                    shutter
+                    modeSwitch(vertical: true)
+                    flipButton
+                }
+            }
+            .padding(.top, 34)
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
+    }
+
+    // MARK: Pieces
+
+    private var statusBar: some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(gimbal.isReady ? Color.green : Color.orange)
+                    .frame(width: 7, height: 7)
+                Text(gimbalText).lineLimit(1)
+            }
+            HStack(spacing: 4) {
+                Image(systemName: "mic.fill")
+                Text(camera.micName).lineLimit(1)
+            }
+            .opacity(0.85)
+            Spacer(minLength: 4)
+            RoutePicker().frame(width: 30, height: 30)
+            Button { showScript = true } label: {
+                Image(systemName: "doc.text").font(.system(size: 16)).frame(width: 34, height: 30)
+            }
+            Button { showSettings = true } label: {
+                Image(systemName: "gearshape").font(.system(size: 16)).frame(width: 34, height: 30)
+            }
+        }
+        .font(.system(size: 12, weight: .medium))
+        .buttonStyle(.plain)
+        .padding(.leading, 12)
+        .padding(.trailing, 6)
+        .padding(.vertical, 2)
+        .background(Color.black.opacity(0.4), in: Capsule())
+        .padding(.horizontal, 10)
     }
 
     private var gimbalText: String {
@@ -153,95 +236,181 @@ struct ContentView: View {
         return gimbal.isReady ? "Gimbal" : gimbal.status
     }
 
-    private func chip(_ text: String, systemImage: String, active: Bool) -> some View {
-        Label(text, systemImage: systemImage)
-            .lineLimit(1)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(.black.opacity(0.55), in: Capsule())
-            .foregroundStyle(active ? Color.white : Color.orange)
+    /// Recording timer while filming, otherwise the current format.
+    @ViewBuilder
+    private var badge: some View {
+        if camera.isRecording {
+            HStack(spacing: 6) {
+                Circle().fill(Color.white).frame(width: 7, height: 7)
+                Text(timeText(camera.elapsed)).font(.system(size: 14, weight: .semibold).monospacedDigit())
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(Color.red, in: Capsule())
+        } else {
+            Text(camera.formatLabel)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Color.white.opacity(0.8))
+                .shadow(color: .black.opacity(0.6), radius: 2)
+        }
     }
 
-    private var bottomBar: some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 8) {
-                toggleButton("Track", systemImage: "face.dashed", isOn: model.trackingOn) {
-                    model.trackingOn.toggle()
+    @ViewBuilder
+    private var toast: some View {
+        if let message = camera.message ?? speech.problem {
+            Text(message)
+                .font(.system(size: 13, weight: .medium))
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(Color.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 14))
+                .padding(.horizontal, 24)
+                .onTapGesture {
+                    camera.message = nil
+                    speech.problem = nil
                 }
-                toggleButton("Listen", systemImage: "waveform", isOn: speech.isListening) {
-                    speech.toggle()
-                }
-                toggleButton("Script", systemImage: "text.below.photo", isOn: prompterShown) {
-                    prompterShown.toggle()
-                }
-                toggleButton("Lock", systemImage: "lock", isOn: camera.isLocked) {
-                    camera.setLocked(!camera.isLocked)
-                }
-                Spacer(minLength: 0)
-                Text(camera.formatLabel)
-                    .font(.caption2)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(.black.opacity(0.55), in: Capsule())
-            }
-            HStack {
-                Picker("Lens", selection: Binding(get: { camera.lens }, set: { camera.switchLens($0) })) {
-                    ForEach(Lens.allCases) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 170)
-                .disabled(camera.isRecording)
-
-                Spacer(minLength: 0)
-                recordButton
-                Spacer(minLength: 0)
-
-                HStack(spacing: 4) {
-                    Button { camera.setZoom(camera.zoom / 1.25) } label: {
-                        Image(systemName: "minus.circle").font(.title2)
-                    }
-                    Text(String(format: "%.1f×", Double(camera.zoom)))
-                        .font(.callout.monospacedDigit())
-                        .frame(width: 48)
-                    Button { camera.setZoom(camera.zoom * 1.25) } label: {
-                        Image(systemName: "plus.circle").font(.title2)
+                .task(id: message) {
+                    try? await Task.sleep(nanoseconds: 4_500_000_000)
+                    if !Task.isCancelled {
+                        camera.message = nil
+                        speech.problem = nil
                     }
                 }
-                .frame(width: 170, alignment: .trailing)
+        }
+    }
+
+    private func tools(vertical: Bool) -> some View {
+        let layout = vertical ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 22))
+        return layout {
+            tool("Track", "face.dashed", model.trackingOn) { model.trackingOn.toggle() }
+            tool("Listen", "waveform", speech.isListening) { speech.toggle() }
+            tool("Script", "text.alignleft", prompterShown) { prompterShown.toggle() }
+            tool("Lock", camera.isLocked ? "lock.fill" : "lock.open", camera.isLocked) {
+                camera.setLocked(!camera.isLocked)
             }
         }
     }
 
-    private var recordButton: some View {
-        VStack(spacing: 4) {
-            if camera.isRecording {
-                Text(timeText(camera.elapsed))
-                    .font(.callout.monospacedDigit())
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 2)
-                    .background(.red, in: Capsule())
-            }
-            Button { camera.toggleRecording() } label: {
-                ZStack {
-                    Circle().stroke(.white, lineWidth: 4).frame(width: 68, height: 68)
-                    RoundedRectangle(cornerRadius: camera.isRecording ? 6 : 28)
-                        .fill(.red)
-                        .frame(width: camera.isRecording ? 28 : 56, height: camera.isRecording ? 28 : 56)
-                }
-            }
-        }
-    }
-
-    private func toggleButton(_ title: String, systemImage: String, isOn: Bool,
-                              action: @escaping () -> Void) -> some View {
+    private func tool(_ title: String, _ icon: String, _ isOn: Bool,
+                      action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Label(title, systemImage: systemImage)
-                .font(.caption)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .background(isOn ? Color.yellow.opacity(0.9) : Color.black.opacity(0.55), in: Capsule())
-                .foregroundStyle(isOn ? Color.black : Color.white)
+            VStack(spacing: 3) {
+                Image(systemName: icon)
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(isOn ? Color.black : Color.white)
+                    .frame(width: 40, height: 40)
+                    .background(isOn ? accent : Color.black.opacity(0.45), in: Circle())
+                Text(title)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(isOn ? accent : Color.white.opacity(0.85))
+            }
         }
+        .buttonStyle(.plain)
+    }
+
+    private func zoomPills(vertical: Bool) -> some View {
+        let layout = vertical ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 4))
+        return layout {
+            if camera.lens == .front {
+                pill(String(format: "%.1f×", Double(camera.zoom)), selected: true) { camera.setZoom(1) }
+            } else {
+                pill(camera.lens == .ultraWide ? String(format: "%.1f×", Double(camera.zoom) * 0.5) : "0.5",
+                     selected: camera.lens == .ultraWide) {
+                    camera.switchLens(.ultraWide)
+                    camera.setZoom(1)
+                }
+                pill(camera.lens == .wide && camera.zoom < 1.95 ? String(format: "%.1f×", Double(camera.zoom)) : "1",
+                     selected: camera.lens == .wide && camera.zoom < 1.95) {
+                    camera.switchLens(.wide)
+                    camera.setZoom(1)
+                }
+                pill(camera.lens == .wide && camera.zoom >= 1.95 ? String(format: "%.1f×", Double(camera.zoom)) : "2",
+                     selected: camera.lens == .wide && camera.zoom >= 1.95) {
+                    camera.switchLens(.wide)
+                    camera.setZoom(2)
+                }
+            }
+        }
+        .padding(3)
+        .background(Color.black.opacity(0.4), in: Capsule())
+    }
+
+    private func pill(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: selected ? 12 : 11, weight: .semibold).monospacedDigit())
+                .foregroundStyle(selected ? accent : Color.white)
+                .frame(width: selected ? 40 : 32, height: selected ? 40 : 32)
+                .background(Color.black.opacity(selected ? 0.55 : 0.25), in: Circle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func modeSwitch(vertical: Bool) -> some View {
+        let layout = vertical ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: 18))
+        return layout {
+            modeLabel("PHOTO", .photo)
+            modeLabel("VIDEO", .video)
+        }
+        .disabled(camera.isRecording)
+    }
+
+    private func modeLabel(_ title: String, _ mode: CaptureMode) -> some View {
+        Button { camera.setMode(mode) } label: {
+            Text(title)
+                .font(.system(size: 13, weight: .semibold))
+                .tracking(0.8)
+                .foregroundStyle(camera.mode == mode ? accent : Color.white.opacity(0.85))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 4)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var shutter: some View {
+        Button { camera.shutterPressed() } label: {
+            ZStack {
+                Circle().stroke(Color.white, lineWidth: 4).frame(width: 66, height: 66)
+                if camera.mode == .photo {
+                    Circle().fill(Color.white).frame(width: 54, height: 54)
+                } else {
+                    RoundedRectangle(cornerRadius: camera.isRecording ? 6 : 27)
+                        .fill(Color.red)
+                        .frame(width: camera.isRecording ? 26 : 54, height: camera.isRecording ? 26 : 54)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .animation(.easeInOut(duration: 0.15), value: camera.isRecording)
+    }
+
+    private var flipButton: some View {
+        Button {
+            camera.switchLens(camera.lens == .front ? .wide : .front)
+        } label: {
+            Image(systemName: "arrow.triangle.2.circlepath")
+                .font(.system(size: 17, weight: .medium))
+                .frame(width: 44, height: 44)
+                .background(Color.black.opacity(0.45), in: Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(camera.isRecording)
+        .opacity(camera.isRecording ? 0.4 : 1)
+    }
+
+    private var destinationChip: some View {
+        let missing = camera.freeSpaceLabel == "not connected"
+        return VStack(alignment: .leading, spacing: 1) {
+            HStack(spacing: 4) {
+                Image(systemName: camera.usesExternalFolder ? "externaldrive.fill" : "iphone")
+                Text(camera.destinationLabel).lineLimit(1)
+            }
+            .font(.system(size: 11, weight: .semibold))
+            Text(camera.freeSpaceLabel)
+                .font(.system(size: 10))
+                .opacity(0.8)
+        }
+        .foregroundStyle(missing ? Color.orange : Color.white)
     }
 
     private func timeText(_ seconds: TimeInterval) -> String {

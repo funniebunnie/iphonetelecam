@@ -35,13 +35,14 @@ final class AppModel: ObservableObject {
     private func handleGimbal(cmd: UInt8, frame: UInt8) {
         switch (cmd, frame) {
         case (GimbalCmd.shutter, GimbalEvent.singleClick):
-            camera.toggleRecording()
+            camera.shutterPressed()
         case (GimbalCmd.trigger, GimbalEvent.singleClick):
             trackingOn.toggle()
         case (GimbalCmd.trigger, GimbalEvent.doubleClick):
             gimbal.recenter()
-        case (GimbalCmd.pb, GimbalEvent.singleClick):
-            // Which physical button sends this is still being confirmed on the Flow 2.
+        case (GimbalCmd.switchButton, GimbalEvent.singleClick):
+            camera.setMode(camera.mode == .photo ? .video : .photo)
+        case (GimbalCmd.switchButton, GimbalEvent.doubleClick):
             camera.switchLens(camera.lens == .front ? .wide : .front)
         case (GimbalCmd.dial, GimbalEvent.dialCWSingle):
             camera.setZoom(camera.zoom * 1.08)

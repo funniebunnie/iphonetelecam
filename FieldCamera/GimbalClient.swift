@@ -11,6 +11,8 @@ final class GimbalClient: NSObject, ObservableObject {
     @Published var isReady = false
     @Published var name: String?
     @Published var battery: Int?
+    @Published var modeName = ""
+    @Published var flags: [String] = []
     @Published var log: [String] = []
 
     /// Called on the main queue for every physical-control event: (cmd, frame, payload).
@@ -92,6 +94,8 @@ final class GimbalClient: NSObject, ObservableObject {
         handshakeSent = false
         isReady = false
         battery = nil
+        modeName = ""
+        flags = []
     }
 
     private func beginSession() {
@@ -126,6 +130,7 @@ final class GimbalClient: NSObject, ObservableObject {
             sessionLive(acknowledged: true)
         case GimbalCmd.deviceStatus:
             if let level = packet.payload.first { battery = Int(level) }
+            readStatus(packet.payload)
         case 160...168:
             // Raw joystick values arrive ten times a second; keep them out of the log.
             if !(packet.cmd == GimbalCmd.joystick && packet.frame == 21) {
@@ -135,6 +140,27 @@ final class GimbalClient: NSObject, ObservableObject {
         default:
             break
         }
+    }
+
+    /// Decodes the once-a-second status report so problems like "not balanced"
+    /// or "motor stalled" are visible in Settings.
+    private func readStatus(_ payload: [UInt8]) {
+        let modes = ["Auto", "Follow", "Pitch lock", "FPV", "Lock"]
+        if payload.count > 1 {
+            let index = Int(payload[1])
+            modeName = index < modes.count ? modes[index] : "Mode \(index)"
+        }
+        let byte2 = ["pan at limit", "motor stalled", "charging", "phone mounted",
+                     "too hot", "not balanced", "sport mode", "asleep"]
+        let byte3 = ["too cold", "tilt at limit", "landscape", "motion type", "roll mode", "AI tracker"]
+        var found: [String] = []
+        if payload.count > 2 {
+            for (bit, name) in byte2.enumerated() where payload[2] & (1 << UInt8(bit)) != 0 { found.append(name) }
+        }
+        if payload.count > 3 {
+            for (bit, name) in byte3.enumerated() where payload[3] & (1 << UInt8(bit)) != 0 { found.append(name) }
+        }
+        if found != flags { flags = found }
     }
 
     private func note(_ text: String) {
