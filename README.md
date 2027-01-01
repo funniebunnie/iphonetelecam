@@ -36,6 +36,8 @@ brew install xcodegen
 
 In Xcode: pick your Team under Signing & Capabilities (once), choose the iPhone, press Run.
 
+Or install from Terminal with the iPhone plugged in: `./scripts/install.sh`
+
 ## Gimbal check from the Mac
 
 ```
