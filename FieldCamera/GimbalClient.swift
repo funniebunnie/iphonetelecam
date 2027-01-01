@@ -1,0 +1,226 @@
+import Foundation
+import CoreBluetooth
+
+/// Talks to an Insta360 Flow gimbal over Bluetooth LE.
+///
+/// The gimbal accepts one connection at a time, so the Insta360 app must be
+/// closed. Once a gimbal has been found it is remembered, and the app reconnects
+/// by itself whenever the gimbal powers on.
+final class GimbalClient: NSObject, ObservableObject {
+    @Published var status = "Bluetooth starting"
+    @Published var isReady = false
+    @Published var name: String?
+    @Published var battery: Int?
+    @Published var log: [String] = []
+
+    /// Called on the main queue for every physical-control event: (cmd, frame, payload).
+    var onEvent: ((UInt8, UInt8, [UInt8]) -> Void)?
+
+    private var central: CBCentralManager!
+    private var peripheral: CBPeripheral?
+    private var characteristic: CBCharacteristic?
+    private var heartbeatTimer: Timer?
+    private var handshakeSent = false
+    private let savedKey = "gimbalPeripheralID"
+
+    override init() {
+        super.init()
+        central = CBCentralManager(delegate: self, queue: .main)
+        note(GimbalProtocol.selfTest() ? "Protocol self-test passed" : "PROTOCOL SELF-TEST FAILED")
+    }
+
+    // MARK: Commands
+
+    func joystick(pan: Int, tilt: Int) { send(GimbalProtocol.joystick(pan: pan, tilt: tilt)) }
+    func recenter() { send(GimbalProtocol.recenter()) }
+    func vibrate() { send(GimbalProtocol.vibrate()) }
+
+    func forgetAndRescan() {
+        UserDefaults.standard.removeObject(forKey: savedKey)
+        if let p = peripheral { central.cancelPeripheralConnection(p) }
+        teardown()
+        peripheral = nil
+        startLooking()
+    }
+
+    private func send(_ bytes: [UInt8]) {
+        guard let p = peripheral, let c = characteristic, p.state == .connected else { return }
+        let type: CBCharacteristicWriteType =
+            c.properties.contains(.writeWithoutResponse) ? .withoutResponse : .withResponse
+        p.writeValue(Data(bytes), for: c, type: type)
+    }
+
+    // MARK: Connection
+
+    private func startLooking() {
+        guard central.state == .poweredOn else { return }
+        if let saved = UserDefaults.standard.string(forKey: savedKey),
+           let id = UUID(uuidString: saved),
+           let known = central.retrievePeripherals(withIdentifiers: [id]).first {
+            note("Waiting for remembered gimbal")
+            status = "Waiting for gimbal"
+            connect(known)
+            return
+        }
+        status = "Scanning"
+        note("Scanning for a Flow gimbal")
+        central.scanForPeripherals(withServices: nil, options: nil)
+    }
+
+    private func connect(_ p: CBPeripheral) {
+        peripheral = p
+        p.delegate = self
+        // A pending connection never times out, so this also covers
+        // "gimbal is off right now, connect when it powers on".
+        central.connect(p, options: nil)
+    }
+
+    private func teardown() {
+        heartbeatTimer?.invalidate()
+        heartbeatTimer = nil
+        characteristic = nil
+        handshakeSent = false
+        isReady = false
+        battery = nil
+    }
+
+    private func beginSession() {
+        guard !handshakeSent else { return }
+        handshakeSent = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            self?.send(GimbalProtocol.shakeHand(step: 0))
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+            self?.send(GimbalProtocol.shakeHand(step: 1))
+        }
+        // Some firmware never acknowledges the handshake, so carry on regardless.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            self?.sessionLive(acknowledged: false)
+        }
+    }
+
+    private func sessionLive(acknowledged: Bool) {
+        guard characteristic != nil, heartbeatTimer == nil else { return }
+        note(acknowledged ? "Handshake acknowledged" : "No handshake reply; continuing anyway")
+        send(GimbalProtocol.enableEvents())
+        heartbeatTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            self?.send(GimbalProtocol.heartbeat())
+        }
+        isReady = true
+        status = "Connected"
+    }
+
+    private func handle(_ packet: GimbalPacket) {
+        switch packet.cmd {
+        case GimbalCmd.shakeHand:
+            sessionLive(acknowledged: true)
+        case GimbalCmd.deviceStatus:
+            if let level = packet.payload.first { battery = Int(level) }
+        case 160...168:
+            // Raw joystick values arrive ten times a second; keep them out of the log.
+            if !(packet.cmd == GimbalCmd.joystick && packet.frame == 21) {
+                note("Event cmd \(packet.cmd) frame \(packet.frame)")
+            }
+            onEvent?(packet.cmd, packet.frame, packet.payload)
+        default:
+            break
+        }
+    }
+
+    private func note(_ text: String) {
+        let stamp = DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .medium)
+        log.append("\(stamp)  \(text)")
+        if log.count > 200 { log.removeFirst(log.count - 200) }
+    }
+}
+
+extension GimbalClient: CBCentralManagerDelegate {
+    func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        switch central.state {
+        case .poweredOn:
+            startLooking()
+        case .unauthorized:
+            status = "Bluetooth permission needed"
+        case .poweredOff:
+            status = "Bluetooth is off"
+            teardown()
+        default:
+            status = "Bluetooth unavailable"
+        }
+    }
+
+    func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
+                        advertisementData: [String: Any], rssi RSSI: NSNumber) {
+        let advertised = advertisementData[CBAdvertisementDataLocalNameKey] as? String
+        guard let found = peripheral.name ?? advertised else { return }
+        let lower = found.lowercased()
+        guard lower.contains("flow") || lower.contains("insta") else { return }
+        note("Found \(found)")
+        central.stopScan()
+        status = "Connecting"
+        connect(peripheral)
+    }
+
+    func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        name = peripheral.name
+        note("Connected to \(peripheral.name ?? "gimbal")")
+        status = "Starting session"
+        UserDefaults.standard.set(peripheral.identifier.uuidString, forKey: savedKey)
+        peripheral.discoverServices(nil)
+    }
+
+    func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral,
+                        error: Error?) {
+        note("Connect failed: \(error?.localizedDescription ?? "unknown")")
+        teardown()
+        central.connect(peripheral, options: nil)
+        status = "Waiting for gimbal"
+    }
+
+    func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral,
+                        error: Error?) {
+        note("Disconnected")
+        teardown()
+        status = "Waiting for gimbal"
+        if self.peripheral === peripheral { central.connect(peripheral, options: nil) }
+    }
+}
+
+extension GimbalClient: CBPeripheralDelegate {
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        for service in peripheral.services ?? [] {
+            note("Service \(service.uuid.uuidString)")
+            peripheral.discoverCharacteristics(nil, for: service)
+        }
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService,
+                    error: Error?) {
+        for c in service.characteristics ?? [] {
+            note("  Characteristic \(c.uuid.uuidString) props \(c.properties.rawValue)")
+            if c.uuid == CBUUID(string: GimbalProtocol.characteristicID), characteristic == nil {
+                characteristic = c
+                peripheral.setNotifyValue(true, for: c)
+            }
+        }
+        if service.uuid == CBUUID(string: GimbalProtocol.serviceID), characteristic == nil {
+            note("Control characteristic missing; this model may use a different protocol")
+            status = "Gimbal not recognised"
+        }
+    }
+
+    func peripheral(_ peripheral: CBPeripheral,
+                    didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
+        if let error {
+            note("Subscribe failed: \(error.localizedDescription)")
+            return
+        }
+        beginSession()
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic,
+                    error: Error?) {
+        guard let data = characteristic.value else { return }
+        for packet in GimbalProtocol.parse([UInt8](data)) { handle(packet) }
+    }
+}

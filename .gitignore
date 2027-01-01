@@ -1,0 +1,6 @@
+*.xcodeproj
+FieldCamera/Info.plist
+.DS_Store
+xcuserdata/
+DerivedData/
+build/
