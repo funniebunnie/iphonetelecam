@@ -40,7 +40,8 @@ final class AppModel: ObservableObject {
             trackingOn.toggle()
         case (GimbalCmd.trigger, GimbalEvent.doubleClick):
             gimbal.recenter()
-        case (GimbalCmd.midButton, GimbalEvent.singleClick):
+        case (GimbalCmd.pb, GimbalEvent.singleClick):
+            // Which physical button sends this is still being confirmed on the Flow 2.
             camera.switchLens(camera.lens == .front ? .wide : .front)
         case (GimbalCmd.dial, GimbalEvent.dialCWSingle):
             camera.setZoom(camera.zoom * 1.08)

@@ -32,6 +32,7 @@ enum GimbalCmd {
     static let joystick: UInt8 = 164
     static let touchRing: UInt8 = 165
     static let dial: UInt8 = 166
+    static let pb: UInt8 = 167
 }
 
 enum GimbalEvent {

@@ -54,6 +54,16 @@ final class GimbalClient: NSObject, ObservableObject {
 
     private func startLooking() {
         guard central.state == .poweredOn else { return }
+        // If iOS itself already holds a link to the gimbal (it is paired in
+        // Bluetooth settings), it will not show up in a scan; pick it up directly.
+        let held = central.retrieveConnectedPeripherals(
+            withServices: [CBUUID(string: GimbalProtocol.serviceID)])
+        if let existing = held.first {
+            note("Using gimbal already connected to this phone")
+            status = "Connecting"
+            connect(existing)
+            return
+        }
         if let saved = UserDefaults.standard.string(forKey: savedKey),
            let id = UUID(uuidString: saved),
            let known = central.retrievePeripherals(withIdentifiers: [id]).first {

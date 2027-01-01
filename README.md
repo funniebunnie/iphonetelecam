@@ -9,7 +9,7 @@ Personal project; built for an iPhone 17 and a regular Flow 2.
 - Records to the phone (Files > Field Camera > Recordings) or to a folder you pick on an external drive
 - Teleprompter over the camera that follows your voice (on-device speech recognition)
 - Gimbal over Bluetooth: shutter = record, dial = zoom, trigger = tracking on/off,
-  double trigger = recenter, C button = front/back camera
+  double trigger = recenter (button mapping still being confirmed on the Flow 2)
 - Face tracking: the app finds your face and steers the gimbal; tap the picture to choose where your face should sit
 - Full-sensor recording (Settings > Recording): one tall take with on-screen guides for the 16:9 and 9:16 cuts
 - Format list (Settings): every video format the current lens reports on this phone
