@@ -4,6 +4,9 @@
 set -e
 cd "$(dirname "$0")/.."
 PBX="FieldCamera.xcodeproj/project.pbxproj"
+if [ -z "$DEVELOPMENT_TEAM" ] && [ -f .team ]; then
+  DEVELOPMENT_TEAM=$(cat .team)
+fi
 if [ -z "$DEVELOPMENT_TEAM" ] && [ -f "$PBX" ]; then
   DEVELOPMENT_TEAM=$(grep -m1 -E 'DEVELOPMENT_TEAM = [A-Z0-9]+;' "$PBX" | sed -E 's/.*= ([A-Z0-9]+);/\1/' || true)
 fi

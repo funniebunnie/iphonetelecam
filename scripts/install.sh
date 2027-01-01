@@ -1,29 +1,54 @@
 #!/bin/bash
 # Builds Field Camera and installs it on a connected iPhone, all from Terminal.
 # Usage: ./scripts/install.sh            (first connected iPhone)
+#        TEAM="goodsweet" ./scripts/install.sh   (choose the signing team by name)
 #        ./scripts/install.sh "Sean"     (iPhone whose name contains "Sean")
 # Before running: plug the iPhone in, unlock it, tap Trust if asked, and turn on
 # Settings > Privacy & Security > Developer Mode.
 cd "$(dirname "$0")/.."
 WANT="$1"
-BUNDLE_ID="com.funniebunnie.fieldcamera"
+BUNDLE_ID="com.funniebunnie.telecam"
 
-# 1. Signing team: environment, then the existing project, then the keychain.
-PBX="FieldCamera.xcodeproj/project.pbxproj"
-if [ -z "$DEVELOPMENT_TEAM" ] && [ -f "$PBX" ]; then
-  DEVELOPMENT_TEAM=$(grep -m1 -E 'DEVELOPMENT_TEAM = [A-Z0-9]+;' "$PBX" | sed -E 's/.*= ([A-Z0-9]+);/\1/')
+# 1. Signing team. Order: TEAM=... on the command line, the choice saved in
+#    .team, then the teams Xcode knows about (paid ones before free personal ones).
+TEAM_FILE=".team"
+TEAMS=$(defaults export com.apple.dt.Xcode - 2>/dev/null | /usr/bin/python3 -c '
+import plistlib, sys
+try:
+    data = plistlib.loads(sys.stdin.buffer.read())
+except Exception:
+    data = {}
+seen = set()
+for teams in (data.get("IDEProvisioningTeams") or {}).values():
+    for t in teams:
+        tid = t.get("teamID")
+        if tid and tid not in seen:
+            seen.add(tid)
+            kind = "free" if t.get("isFreeProvisioningTeam") else "paid"
+            print("%s|%s|%s" % (tid, kind, t.get("teamName", "")))
+')
+if [ -n "$TEAMS" ]; then
+  echo "Teams Xcode knows about:"
+  echo "$TEAMS" | sed 's/^/  /'
 fi
-if [ -z "$DEVELOPMENT_TEAM" ]; then
-  DEVELOPMENT_TEAM=$(security find-certificate -a -c "Apple Development" -p 2>/dev/null \
-    | openssl x509 -noout -subject 2>/dev/null | sed -nE 's/.*OU ?= ?([A-Z0-9]{10}).*/\1/p' | head -1)
+PICK=""
+if [ -n "$TEAM" ]; then
+  PICK=$(echo "$TEAMS" | grep -i -- "$TEAM" | head -1)
+  [ -z "$PICK" ] && { echo "STOP: no team matches \"$TEAM\"."; exit 1; }
+elif [ -f "$TEAM_FILE" ]; then
+  PICK=$(echo "$TEAMS" | grep -- "^$(cat "$TEAM_FILE")|" | head -1)
 fi
+[ -z "$PICK" ] && PICK=$(echo "$TEAMS" | grep "|paid|" | head -1)
+[ -z "$PICK" ] && PICK=$(echo "$TEAMS" | head -1)
+DEVELOPMENT_TEAM="${PICK%%|*}"
 if [ -z "$DEVELOPMENT_TEAM" ]; then
   echo "STOP: no Apple signing team found on this Mac."
   echo "Open Xcode > Settings > Accounts, sign in with your Apple ID, then run this again."
   exit 1
 fi
+echo "$DEVELOPMENT_TEAM" > "$TEAM_FILE"
 export DEVELOPMENT_TEAM
-echo "Signing team: $DEVELOPMENT_TEAM"
+echo "Signing with: ${PICK#*|}"
 
 # 2. Find the iPhone.
 JSON=$(mktemp)
