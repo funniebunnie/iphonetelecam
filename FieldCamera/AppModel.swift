@@ -1,6 +1,52 @@
 import SwiftUI
 import Combine
 
+/// What a gimbal button can be set to do.
+enum GimbalAction: String, CaseIterable, Identifiable {
+    case none, shutter, tracking, recenter, mode, flip, listen, script, lock
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .none: return "Nothing"
+        case .shutter: return "Take photo / record"
+        case .tracking: return "Face tracking on/off"
+        case .recenter: return "Recenter gimbal"
+        case .mode: return "Photo / video"
+        case .flip: return "Front / back camera"
+        case .listen: return "Voice following on/off"
+        case .script: return "Show / hide script"
+        case .lock: return "Lock focus and exposure"
+        }
+    }
+}
+
+/// One press of one gimbal control, and what it does unless changed in Settings.
+struct GimbalBinding: Identifiable {
+    let cmd: UInt8
+    let frame: UInt8
+    let label: String
+    let fallback: GimbalAction
+    var id: String { "gimbalMap.\(cmd).\(frame)" }
+
+    var action: GimbalAction {
+        guard let saved = UserDefaults.standard.string(forKey: id),
+              let action = GimbalAction(rawValue: saved) else { return fallback }
+        return action
+    }
+
+    static let all: [GimbalBinding] = [
+        GimbalBinding(cmd: GimbalCmd.shutter, frame: 0, label: "Shutter, single press", fallback: .shutter),
+        GimbalBinding(cmd: GimbalCmd.shutter, frame: 1, label: "Shutter, double press", fallback: .none),
+        GimbalBinding(cmd: GimbalCmd.trigger, frame: 0, label: "Trigger, single press", fallback: .tracking),
+        GimbalBinding(cmd: GimbalCmd.trigger, frame: 1, label: "Trigger, double press", fallback: .recenter),
+        GimbalBinding(cmd: GimbalCmd.trigger, frame: 2, label: "Trigger, triple press", fallback: .none),
+        GimbalBinding(cmd: GimbalCmd.switchButton, frame: 0, label: "Switch, single press", fallback: .mode),
+        GimbalBinding(cmd: GimbalCmd.switchButton, frame: 1, label: "Switch, double press", fallback: .flip),
+        GimbalBinding(cmd: GimbalCmd.mButton, frame: 0, label: "M button, single press", fallback: .none),
+        GimbalBinding(cmd: GimbalCmd.mButton, frame: 1, label: "M button, double press", fallback: .none),
+    ]
+}
+
 /// Wires the camera, teleprompter, speech and gimbal together. Shared between
 /// the phone screen and an external display.
 final class AppModel: ObservableObject {
@@ -16,6 +62,8 @@ final class AppModel: ObservableObject {
     }
     /// Where the face should sit in the frame, each axis 0...1.
     @Published var target = CGPoint(x: 0.5, y: 0.4)
+    /// Plain-language line about what tracking is doing right now.
+    @Published var trackStatus = ""
 
     private var trackTimer: Timer?
     private var zoomTimer: Timer?
@@ -48,17 +96,11 @@ final class AppModel: ObservableObject {
 
     private func handleGimbal(cmd: UInt8, frame: UInt8) {
         announce(cmd: cmd, frame: frame)
+        if let binding = GimbalBinding.all.first(where: { $0.cmd == cmd && $0.frame == frame }) {
+            perform(binding.action)
+            return
+        }
         switch (cmd, frame) {
-        case (GimbalCmd.shutter, GimbalEvent.singleClick):
-            camera.shutterPressed()
-        case (GimbalCmd.trigger, GimbalEvent.singleClick):
-            trackingOn.toggle()
-        case (GimbalCmd.trigger, GimbalEvent.doubleClick):
-            gimbal.recenter()
-        case (GimbalCmd.switchButton, GimbalEvent.singleClick):
-            camera.setMode(camera.mode == .photo ? .video : .photo)
-        case (GimbalCmd.switchButton, GimbalEvent.doubleClick):
-            camera.switchLens(camera.lens == .front ? .wide : .front)
         case (GimbalCmd.dial, GimbalEvent.dialCWSingle):
             camera.setZoom(camera.zoom * 1.08)
         case (GimbalCmd.dial, GimbalEvent.dialCCWSingle):
@@ -71,6 +113,31 @@ final class AppModel: ObservableObject {
             stopZoomRamp()
         default:
             break
+        }
+    }
+
+    private func perform(_ action: GimbalAction) {
+        switch action {
+        case .none:
+            break
+        case .shutter:
+            camera.shutterPressed()
+        case .tracking:
+            trackingOn.toggle()
+        case .recenter:
+            gimbal.recenter()
+        case .mode:
+            camera.setMode(camera.mode == .photo ? .video : .photo)
+        case .flip:
+            camera.switchLens(camera.lens == .front ? .wide : .front)
+        case .listen:
+            speech.toggle()
+        case .script:
+            let defaults = UserDefaults.standard
+            let shown = (defaults.object(forKey: "prompterShown") as? Bool) ?? true
+            defaults.set(!shown, forKey: "prompterShown")
+        case .lock:
+            camera.setLocked(!camera.isLocked)
         }
     }
 
@@ -101,12 +168,22 @@ final class AppModel: ObservableObject {
     }
 
     /// Steers the gimbal so the detected face moves toward the target point.
+    private func report(_ text: String) {
+        if trackStatus != text { trackStatus = text }
+    }
+
     private func trackTick() {
-        guard trackingOn, gimbal.isReady else {
+        guard trackingOn else {
+            stopMotion()
+            return
+        }
+        guard gimbal.isReady else {
+            report("Tracking: gimbal not connected")
             stopMotion()
             return
         }
         guard let face = camera.faceRect, Date().timeIntervalSince(camera.faceSeenAt) < 0.5 else {
+            report("Tracking: no face found")
             stopMotion()
             return
         }
@@ -126,8 +203,12 @@ final class AppModel: ObservableObject {
         if defaults.bool(forKey: "invertTilt") { tilt = -tilt }
 
         if pan == 0 && tilt == 0 {
+            report("Tracking: face is on target")
             stopMotion()
         } else {
+            let sideways = pan == 0 ? "" : (pan > 0 ? "right \(pan)" : "left \(-pan)")
+            let vertical = tilt == 0 ? "" : (tilt > 0 ? "up \(tilt)" : "down \(-tilt)")
+            report("Tracking: moving " + [sideways, vertical].filter { !$0.isEmpty }.joined(separator: ", "))
             gimbal.joystick(pan: pan, tilt: tilt)
             moving = true
         }

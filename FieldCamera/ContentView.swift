@@ -253,6 +253,13 @@ struct ContentView: View {
                 .foregroundStyle(Color.white.opacity(0.8))
                 .shadow(color: .black.opacity(0.6), radius: 2)
         }
+        if model.trackingOn, !model.trackStatus.isEmpty {
+            Text(model.trackStatus)
+                .font(.system(size: 12, weight: .semibold))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(Color.black.opacity(0.6), in: Capsule())
+        }
     }
 
     @ViewBuilder

@@ -22,6 +22,7 @@ struct SettingsView: View {
     @AppStorage("showGimbalPresses") private var showGimbalPresses = false
 
     @State private var pickingFolder = false
+    @State private var mapVersion = 0
 
     var body: some View {
         NavigationStack {
@@ -89,6 +90,28 @@ struct SettingsView: View {
                         Text("Tracking speed \(Int(trackGain))")
                         Slider(value: $trackGain, in: 40...300)
                     }
+                }
+
+                Section {
+                    ForEach(GimbalBinding.all) { binding in
+                        Picker(binding.label, selection: Binding<GimbalAction>(
+                            get: {
+                                _ = mapVersion
+                                return binding.action
+                            },
+                            set: { newValue in
+                                UserDefaults.standard.set(newValue.rawValue, forKey: binding.id)
+                                mapVersion += 1
+                            })) {
+                            ForEach(GimbalAction.allCases) { action in
+                                Text(action.title).tag(action)
+                            }
+                        }
+                    }
+                } header: {
+                    Text("Gimbal buttons")
+                } footer: {
+                    Text("The zoom wheel always zooms. The gimbal may also do its own thing for some presses, such as the M button changing its mode.")
                 }
 
                 Section("Camera formats this phone offers") {
