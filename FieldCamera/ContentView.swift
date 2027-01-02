@@ -7,7 +7,7 @@ struct ContentView: View {
     @ObservedObject private var gimbal = AppModel.shared.gimbal
 
     @AppStorage("prompterShown") private var prompterShown = true
-    @AppStorage("prompterPlacement") private var placement = "top"
+    @AppStorage("prompterPlacement") private var placement = "left"
     @AppStorage("framingGuides") private var framingGuides = true
 
     @State private var showScript = false
@@ -15,15 +15,35 @@ struct ContentView: View {
     @State private var pinchStart: CGFloat?
     @State private var flashOpacity = 0.0
 
-    private let accent = Color.yellow
+    private let accent = Color(red: 0.81, green: 0.98, blue: 0.40)
 
     var body: some View {
         GeometryReader { screen in
             let landscape = screen.size.width > screen.size.height
             ZStack {
                 preview
-                if prompterShown { prompterPanel }
-                if landscape { landscapeControls } else { portraitControls }
+                if prompterShown && model.displayMode != .clear {
+                    prompterPanel(landscape: landscape)
+                        .allowsHitTesting(model.displayMode == .controls)
+                }
+                if model.displayMode == .controls {
+                    if landscape { landscapeControls } else { portraitControls }
+                } else {
+                    // Intercept even taps on the script. Restoring must never
+                    // seek, change framing, zoom or trigger the shutter.
+                    Button {
+                        model.displayMode = .controls
+                    } label: {
+                        Color.clear.contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .ignoresSafeArea()
+                    .accessibilityLabel("Restore camera controls")
+                    VStack {
+                        Spacer()
+                        toast
+                    }
+                }
                 Color.white
                     .opacity(flashOpacity)
                     .ignoresSafeArea()
@@ -47,6 +67,7 @@ struct ContentView: View {
         GeometryReader { geo in
             // Photos and full-sensor video show the whole frame; normal video fills the screen.
             CameraPreview(camera: camera, fill: !(camera.openGate || camera.mode == .photo))
+                .allowsHitTesting(model.displayMode == .controls)
                 .onTapGesture { point in
                     guard model.trackingOn, geo.size.width > 0, geo.size.height > 0 else { return }
                     model.target = CGPoint(x: point.x / geo.size.width, y: point.y / geo.size.height)
@@ -67,7 +88,7 @@ struct ContentView: View {
 
     @ViewBuilder
     private func trackingOverlay(size: CGSize) -> some View {
-        if model.trackingOn {
+        if model.displayMode == .controls, model.trackingOn {
             ZStack {
                 if let face = camera.faceRect {
                     RoundedRectangle(cornerRadius: 6)
@@ -87,7 +108,7 @@ struct ContentView: View {
     /// In full-sensor mode, outlines the 16:9 and 9:16 cuts inside the recorded frame.
     @ViewBuilder
     private func guideOverlay(size: CGSize) -> some View {
-        if camera.openGate, camera.mode == .video, framingGuides, size.width > 0, size.height > 0 {
+        if model.displayMode == .controls, camera.openGate, camera.mode == .video, framingGuides, size.width > 0, size.height > 0 {
             let frame = videoRect(in: size)
             ZStack {
                 guide(aspect: 16.0 / 9.0, in: frame, color: .cyan, label: "16:9")
@@ -129,17 +150,26 @@ struct ContentView: View {
             .position(x: frame.midX, y: frame.midY)
     }
 
-    private var prompterPanel: some View {
+    private func prompterPanel(landscape: Bool) -> some View {
         GeometryReader { geo in
-            let alignment: Alignment = placement == "left" ? .leading : (placement == "right" ? .trailing : .top)
-            let width = placement == "top" ? geo.size.width : geo.size.width * 0.45
-            let height = placement == "top" ? geo.size.height * 0.4 : geo.size.height
-            ZStack(alignment: alignment) {
-                Color.clear
-                TeleprompterView()
-                    .frame(width: width, height: height)
-                    .background(Color.black.opacity(0.45))
-            }
+            // Start below the safe-area inset so the camera cutout never
+            // covers the first spoken line. Side preferences are landscape only.
+            let side = landscape && placement != "top"
+            let alignment: Alignment = !side ? .top : (placement == "left" ? .topLeading : .topTrailing)
+            let full = landscape && model.displayMode == .controls
+            let left: CGFloat = full ? 62 : 10
+            let right: CGFloat = full ? 90 : 10
+            let available = max(0, geo.size.width - left - right)
+            let width = side ? available * 0.54 : min(available, 480)
+            let height = geo.size.height * (landscape ? (side ? 0.58 : 0.38) : 0.24)
+            TeleprompterView(centered: !landscape)
+                .frame(width: width, height: height)
+                .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 18))
+                .clipShape(RoundedRectangle(cornerRadius: 18))
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
+                .padding(.leading, left)
+                .padding(.trailing, right)
+                .padding(.top, full ? 54 : 2)
         }
     }
 
@@ -147,10 +177,10 @@ struct ContentView: View {
 
     private var portraitControls: some View {
         VStack(spacing: 6) {
-            statusBar
-            badge
             Spacer(minLength: 0)
             toast
+            badge
+            statusBar
             VStack(spacing: 14) {
                 tools(vertical: false)
                 zoomPills(vertical: false)
@@ -162,7 +192,7 @@ struct ContentView: View {
                 }
             }
             .padding(.horizontal, 18)
-            .padding(.top, 16)
+            .padding(.top, 4)
             .padding(.bottom, 6)
             .frame(maxWidth: .infinity)
             .background(
@@ -178,8 +208,8 @@ struct ContentView: View {
         ZStack {
             VStack(spacing: 4) {
                 statusBar
-                badge
                 Spacer(minLength: 0)
+                badge
                 toast
             }
             HStack {
@@ -201,7 +231,7 @@ struct ContentView: View {
     // MARK: Pieces
 
     private var statusBar: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 4) {
             HStack(spacing: 5) {
                 Circle()
                     .fill(gimbal.isReady ? Color.green : Color.orange)
@@ -214,12 +244,30 @@ struct ContentView: View {
             }
             .opacity(0.85)
             Spacer(minLength: 4)
-            RoutePicker().frame(width: 30, height: 30)
+            RoutePicker().frame(width: 30, height: 44)
+            Menu {
+                if prompterShown {
+                    Button("Script only", systemImage: "text.aligncenter") {
+                        model.displayMode = .scriptOnly
+                    }
+                }
+                Button("Hide everything", systemImage: "eye.slash") {
+                    model.displayMode = .clear
+                }
+                Text("Tap anywhere to restore controls.")
+            } label: {
+                Image(systemName: "eye.slash")
+                    .frame(width: 44, height: 44)
+            } primaryAction: {
+                model.toggleClearView()
+            }
+            .accessibilityLabel("Hide everything")
+            .accessibilityHint("Tap anywhere to restore. Hold for script only.")
             Button { showScript = true } label: {
-                Image(systemName: "doc.text").font(.system(size: 16)).frame(width: 34, height: 30)
+                Image(systemName: "doc.text").font(.system(size: 16)).frame(width: 44, height: 44)
             }
             Button { showSettings = true } label: {
-                Image(systemName: "gearshape").font(.system(size: 16)).frame(width: 34, height: 30)
+                Image(systemName: "gearshape").font(.system(size: 16)).frame(width: 44, height: 44)
             }
         }
         .font(.system(size: 12, weight: .medium))
@@ -273,6 +321,7 @@ struct ContentView: View {
                 .background(Color.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 14))
                 .padding(.horizontal, 24)
                 .onTapGesture {
+                    model.displayMode = .controls
                     camera.message = nil
                     speech.problem = nil
                 }
@@ -428,8 +477,9 @@ struct ContentView: View {
 
 /// The scrolling script. The current line is bright, spoken lines dim.
 struct TeleprompterView: View {
+    var centered = false
     @ObservedObject private var prompter = AppModel.shared.prompter
-    @AppStorage("prompterFont") private var fontSize = 34.0
+    @AppStorage("prompterFont") private var fontSize = 26.0
     @AppStorage("prompterMirror") private var mirrored = false
 
     var body: some View {
@@ -440,15 +490,18 @@ struct TeleprompterView: View {
                         Text(chunk.text)
                             .font(.system(size: fontSize, weight: .semibold))
                             .foregroundStyle(color(for: chunk))
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .multilineTextAlignment(centered ? .center : .leading)
+                            .frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
                             .contentShape(Rectangle())
                             .id(chunk.id)
                             .onTapGesture { prompter.position = chunk.range.lowerBound }
                     }
                     Color.clear.frame(height: 400)
                 }
-                .padding(12)
+                .padding(.horizontal, 12)
+                .padding(.top, 5)
             }
+            .onAppear { proxy.scrollTo(prompter.currentChunk, anchor: .top) }
             .onChange(of: prompter.currentChunk) { _, newValue in
                 withAnimation(.easeInOut(duration: 0.35)) { proxy.scrollTo(newValue, anchor: .top) }
             }

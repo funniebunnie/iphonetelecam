@@ -3,7 +3,7 @@ import Combine
 
 /// What a gimbal button can be set to do.
 enum GimbalAction: String, CaseIterable, Identifiable {
-    case none, shutter, tracking, recenter, mode, flip, listen, script, lock
+    case none, shutter, tracking, recenter, mode, flip, listen, script, lock, clearView
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -15,6 +15,7 @@ enum GimbalAction: String, CaseIterable, Identifiable {
         case .flip: return "Front / back camera"
         case .listen: return "Voice following on/off"
         case .script: return "Show / hide script"
+        case .clearView: return "Hide / restore controls"
         case .lock: return "Lock focus and exposure"
         }
     }
@@ -56,6 +57,10 @@ final class AppModel: ObservableObject {
     let prompter = Teleprompter()
     let speech = SpeechFollower()
     let gimbal = GimbalClient()
+
+    enum DisplayMode { case controls, scriptOnly, clear }
+    @Published var displayMode: DisplayMode = .controls
+    func toggleClearView() { displayMode = displayMode == .controls ? .clear : .controls }
 
     @Published var trackingOn = false {
         didSet { if !trackingOn { stopMotion() } }
@@ -136,6 +141,8 @@ final class AppModel: ObservableObject {
             let defaults = UserDefaults.standard
             let shown = (defaults.object(forKey: "prompterShown") as? Bool) ?? true
             defaults.set(!shown, forKey: "prompterShown")
+        case .clearView:
+            toggleClearView()
         case .lock:
             camera.setLocked(!camera.isLocked)
         }

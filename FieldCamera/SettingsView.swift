@@ -7,8 +7,8 @@ struct SettingsView: View {
     @ObservedObject private var gimbal = AppModel.shared.gimbal
     @ObservedObject private var external = ExternalDisplayState.shared
 
-    @AppStorage("prompterFont") private var fontSize = 34.0
-    @AppStorage("prompterPlacement") private var placement = "top"
+    @AppStorage("prompterFont") private var fontSize = 26.0
+    @AppStorage("prompterPlacement") private var placement = "left"
     @AppStorage("prompterMirror") private var mirrored = false
     @AppStorage("invertPan") private var invertPan = false
     @AppStorage("invertTilt") private var invertTilt = false
@@ -50,7 +50,7 @@ struct SettingsView: View {
                 }
 
                 Section("Teleprompter") {
-                    Picker("Position", selection: $placement) {
+                    Picker("Landscape position", selection: $placement) {
                         Text("Top").tag("top")
                         Text("Left").tag("left")
                         Text("Right").tag("right")
@@ -72,6 +72,8 @@ struct SettingsView: View {
                     Stepper("Rotate \(externalTurns * 90)°", value: $externalTurns, in: 0...3)
                     Toggle("Mirror picture", isOn: $externalMirror)
                 }
+
+                FlowLaunchSection(recording: camera.isRecording)
 
                 Section("Gimbal") {
                     LabeledContent("Status", value: gimbal.status)

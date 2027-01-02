@@ -36,7 +36,19 @@ final class GimbalClient: NSObject, ObservableObject {
         center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil,
                            queue: .main) { [weak self] _ in self?.note("App went to the background") }
         center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil,
-                           queue: .main) { [weak self] _ in self?.note("App came back to the screen") }
+                           queue: .main) { [weak self] _ in
+            self?.resumeConnection()
+        }
+    }
+
+    // Shortcuts may foreground a running app. Keep an existing link or pending
+    // Core Bluetooth connection intact, and resume discovery only when idle.
+    private func resumeConnection() {
+        note("App came back to the screen")
+        guard central.state == .poweredOn, !central.isScanning else { return }
+        if let current = peripheral, current.state != .disconnected { return }
+        teardown()
+        startLooking()
     }
 
     // MARK: Commands
@@ -195,6 +207,7 @@ extension GimbalClient: CBCentralManagerDelegate {
 
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
                         advertisementData: [String: Any], rssi RSSI: NSNumber) {
+        guard central.isScanning else { return }
         let advertised = advertisementData[CBAdvertisementDataLocalNameKey] as? String
         guard let found = peripheral.name ?? advertised else { return }
         let lower = found.lowercased()
@@ -206,6 +219,7 @@ extension GimbalClient: CBCentralManagerDelegate {
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        guard self.peripheral === peripheral else { return }
         name = peripheral.name
         note("Connected to \(peripheral.name ?? "gimbal")")
         status = "Starting session"
@@ -215,6 +229,7 @@ extension GimbalClient: CBCentralManagerDelegate {
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral,
                         error: Error?) {
+        guard self.peripheral === peripheral else { return }
         note("Connect failed: \(error?.localizedDescription ?? "unknown")")
         teardown()
         central.connect(peripheral, options: nil)
@@ -223,10 +238,11 @@ extension GimbalClient: CBCentralManagerDelegate {
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral,
                         error: Error?) {
+        guard self.peripheral === peripheral else { return }
         note("Disconnected: \(error?.localizedDescription ?? "no reason given")")
         teardown()
         status = "Waiting for gimbal"
-        if self.peripheral === peripheral { central.connect(peripheral, options: nil) }
+        central.connect(peripheral, options: nil)
     }
 }
 

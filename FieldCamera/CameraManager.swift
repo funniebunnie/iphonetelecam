@@ -580,7 +580,7 @@ final class CameraManager: NSObject, ObservableObject {
 extension CameraManager: AVCaptureFileOutputRecordingDelegate {
     func fileOutput(_ output: AVCaptureFileOutput, didStartRecordingTo fileURL: URL,
                     from connections: [AVCaptureConnection]) {
-        DispatchQueue.main.async {
+        DispatchQueue.main.async { [self] in
             self.isRecording = true
             self.elapsed = 0
             self.elapsedTimer?.invalidate()
