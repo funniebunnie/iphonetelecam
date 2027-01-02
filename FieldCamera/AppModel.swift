@@ -32,7 +32,22 @@ final class AppModel: ObservableObject {
 
     // MARK: Gimbal buttons
 
+    /// Shows which gimbal control the app thinks was pressed, so the mapping
+    /// can be checked by eye.
+    private func announce(cmd: UInt8, frame: UInt8) {
+        let controls: [UInt8: String] = [
+            GimbalCmd.shutter: "Shutter", GimbalCmd.trigger: "Trigger",
+            GimbalCmd.switchButton: "Switch", GimbalCmd.mButton: "M button",
+            GimbalCmd.unknown163: "Unidentified control (163)",
+        ]
+        let presses: [UInt8: String] = [0: "single press", 1: "double press", 2: "triple press", 3: "long press"]
+        guard UserDefaults.standard.bool(forKey: "showGimbalPresses"),
+              let control = controls[cmd], let press = presses[frame] else { return }
+        camera.message = "Gimbal: \(control), \(press)"
+    }
+
     private func handleGimbal(cmd: UInt8, frame: UInt8) {
+        announce(cmd: cmd, frame: frame)
         switch (cmd, frame) {
         case (GimbalCmd.shutter, GimbalEvent.singleClick):
             camera.shutterPressed()

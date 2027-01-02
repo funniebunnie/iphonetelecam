@@ -19,6 +19,7 @@ struct SettingsView: View {
 
     @AppStorage("framingGuides") private var framingGuides = true
     @AppStorage("saveToPhotos") private var saveToPhotos = true
+    @AppStorage("showGimbalPresses") private var showGimbalPresses = false
 
     @State private var pickingFolder = false
 
@@ -81,6 +82,7 @@ struct SettingsView: View {
                     Button("Vibrate (connection test)") { gimbal.vibrate() }.disabled(!gimbal.isReady)
                     Button("Recenter") { gimbal.recenter() }.disabled(!gimbal.isReady)
                     Button("Forget gimbal and scan again") { gimbal.forgetAndRescan() }
+                    Toggle("Show each button press on screen", isOn: $showGimbalPresses)
                     Toggle("Reverse pan when tracking", isOn: $invertPan)
                     Toggle("Reverse tilt when tracking", isOn: $invertTilt)
                     VStack(alignment: .leading) {

@@ -12,23 +12,51 @@ BUNDLE_ID="com.funniebunnie.telecam"
 # 1. Signing team. Order: TEAM=... on the command line, the choice saved in
 #    .team, then the teams Xcode knows about (paid ones before free personal ones).
 TEAM_FILE=".team"
-TEAMS=$(defaults export com.apple.dt.Xcode - 2>/dev/null | /usr/bin/python3 -c '
-import plistlib, sys
+TEAMS=$(/usr/bin/python3 - <<'PY'
+import plistlib, re, subprocess
+
+rows, seen = [], set()
+
+def add(team_id, kind, name):
+    if team_id and team_id not in seen:
+        seen.add(team_id)
+        rows.append("%s|%s|%s" % (team_id, kind, name))
+
+# Teams from the accounts signed in to Xcode (key name differs between Xcode versions).
 try:
-    data = plistlib.loads(sys.stdin.buffer.read())
+    raw = subprocess.run(["defaults", "export", "com.apple.dt.Xcode", "-"],
+                         capture_output=True).stdout
+    data = plistlib.loads(raw)
 except Exception:
     data = {}
-seen = set()
-for teams in (data.get("IDEProvisioningTeams") or {}).values():
-    for t in teams:
-        tid = t.get("teamID")
-        if tid and tid not in seen:
-            seen.add(tid)
-            kind = "free" if t.get("isFreeProvisioningTeam") else "paid"
-            print("%s|%s|%s" % (tid, kind, t.get("teamName", "")))
-')
+for key in ("IDEProvisioningTeamByIdentifier", "IDEProvisioningTeams"):
+    for teams in (data.get(key) or {}).values():
+        for t in teams or []:
+            add(t.get("teamID"), "free" if t.get("isFreeProvisioningTeam") else "paid",
+                t.get("teamName", ""))
+
+# Teams from the signing certificates already in the keychain.
+try:
+    pems = subprocess.run(["security", "find-certificate", "-a", "-c", "Development", "-p"],
+                          capture_output=True, text=True).stdout
+except Exception:
+    pems = ""
+for block in re.findall(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", pems, re.S):
+    try:
+        subject = subprocess.run(["openssl", "x509", "-noout", "-subject", "-nameopt", "RFC2253"],
+                                 input=block, capture_output=True, text=True).stdout
+    except Exception:
+        continue
+    team = re.search(r"OU=([A-Z0-9]{10})", subject)
+    org = re.search(r"(?:^|,)O=((?:\\.|[^,])+)", subject)
+    if team:
+        add(team.group(1), "cert", org.group(1).replace("\\", "") if org else "")
+
+print("\n".join(rows))
+PY
+)
 if [ -n "$TEAMS" ]; then
-  echo "Teams Xcode knows about:"
+  echo "Signing teams found on this Mac:"
   echo "$TEAMS" | sed 's/^/  /'
 fi
 PICK=""
@@ -39,6 +67,13 @@ elif [ -f "$TEAM_FILE" ]; then
   PICK=$(echo "$TEAMS" | grep -- "^$(cat "$TEAM_FILE")|" | head -1)
 fi
 [ -z "$PICK" ] && PICK=$(echo "$TEAMS" | grep "|paid|" | head -1)
+# Otherwise keep whichever team this project was last built with.
+PBX="FieldCamera.xcodeproj/project.pbxproj"
+if [ -z "$PICK" ] && [ -f "$PBX" ]; then
+  LAST=$(grep -m1 -E 'DEVELOPMENT_TEAM = [A-Z0-9]+;' "$PBX" | sed -E 's/.*= ([A-Z0-9]+);/\1/')
+  [ -n "$LAST" ] && PICK=$(echo "$TEAMS" | grep -- "^$LAST|" | head -1)
+  [ -z "$PICK" ] && [ -n "$LAST" ] && PICK="$LAST|last used|"
+fi
 [ -z "$PICK" ] && PICK=$(echo "$TEAMS" | head -1)
 DEVELOPMENT_TEAM="${PICK%%|*}"
 if [ -z "$DEVELOPMENT_TEAM" ]; then

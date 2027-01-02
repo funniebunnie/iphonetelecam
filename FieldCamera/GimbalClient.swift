@@ -1,5 +1,6 @@
 import Foundation
 import CoreBluetooth
+import UIKit
 
 /// Talks to an Insta360 Flow gimbal over Bluetooth LE.
 ///
@@ -29,6 +30,13 @@ final class GimbalClient: NSObject, ObservableObject {
         super.init()
         central = CBCentralManager(delegate: self, queue: .main)
         note(GimbalProtocol.selfTest() ? "Protocol self-test passed" : "PROTOCOL SELF-TEST FAILED")
+        // Record when the app leaves the screen: iOS pauses Bluetooth for apps
+        // in the background, which makes the gimbal drop the link.
+        let center = NotificationCenter.default
+        center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil,
+                           queue: .main) { [weak self] _ in self?.note("App went to the background") }
+        center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil,
+                           queue: .main) { [weak self] _ in self?.note("App came back to the screen") }
     }
 
     // MARK: Commands
@@ -215,7 +223,7 @@ extension GimbalClient: CBCentralManagerDelegate {
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral,
                         error: Error?) {
-        note("Disconnected")
+        note("Disconnected: \(error?.localizedDescription ?? "no reason given")")
         teardown()
         status = "Waiting for gimbal"
         if self.peripheral === peripheral { central.connect(peripheral, options: nil) }
